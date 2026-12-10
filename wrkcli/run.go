@@ -182,6 +182,8 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 	var colorFlag bool
 	var noColorFlag bool
 	var fetchFlag bool
+	var noFetchFlag bool
+	var fetchTimeout *time.Duration
 	var githubFlag bool
 	var verbose bool
 	var addPath *string
@@ -260,6 +262,8 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 		Bool("--projects", &projects).
 		Bool("--projects-dep-graph", &projectsDepGraph).
 		Bool("--fetch", &fetchFlag).
+		Bool("--no-fetch", &noFetchFlag).
+		Duration("--fetch-timeout", &fetchTimeout).
 		Bool("--github", &githubFlag).
 		Bool("-v,--verbose", &verbose).
 		Bool("--color", &colorFlag).
@@ -583,8 +587,24 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 		return fmt.Errorf("wrk: --no-dep is only valid with --bring")
 	}
 
-	if fetchFlag && !projects && !status && !webFlag {
-		return fmt.Errorf("wrk: --fetch is only valid with --projects or --status")
+	// --fetch has two meanings: refresh the upstream before a --projects/--status
+	// report, or require a successful fetch before a land. Both are "fetch
+	// first"; --merge-back and --done are the second.
+	landMode := done || mergeBack
+	if fetchFlag && !projects && !status && !webFlag && !landMode {
+		return fmt.Errorf("wrk: --fetch is only valid with --projects, --status, --merge-back or --done")
+	}
+	if noFetchFlag && !landMode {
+		return fmt.Errorf("wrk: --no-fetch is only valid with --merge-back or --done")
+	}
+	if fetchFlag && noFetchFlag {
+		return fmt.Errorf("wrk: --fetch and --no-fetch are mutually exclusive")
+	}
+	if fetchTimeout != nil && !landMode {
+		return fmt.Errorf("wrk: --fetch-timeout is only valid with --merge-back or --done")
+	}
+	if fetchTimeout != nil && *fetchTimeout <= 0 {
+		return fmt.Errorf("wrk: --fetch-timeout must be a positive duration")
 	}
 	if githubFlag && !projects {
 		return fmt.Errorf("wrk: --github is only valid with --projects")
@@ -1552,7 +1572,7 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 		}
 		runPrimary := func() error {
 			// Own keeps default auto-yes; cascade not-included requires -y or explicit confirm (D3).
-			return runDone(workDir, wrkHome, confirmFromStdin, assumeYes, forceConfirm, noInModuleReplace, noCd, forceCd, execArgs, syncFlag, tagNext, pushFlag, forcePush, reinstallLocal, dryRun, colorFlag, noColorFlag, st, shipIdx)
+			return runDone(workDir, wrkHome, confirmFromStdin, assumeYes, forceConfirm, noInModuleReplace, noCd, forceCd, execArgs, syncFlag, tagNext, pushFlag, forcePush, reinstallLocal, dryRun, fetchFlag, noFetchFlag, fetchTimeout, colorFlag, noColorFlag, st, shipIdx)
 		}
 		// Dry-run gen/manual commit pre would commit staged dirt; MergeBack --rm still
 		// requires a clean tree today. Stash staged only for the dry plan, then restore.
@@ -1582,7 +1602,7 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 		}
 		// merge-back keeps the worktree (Remove=false); dirty is allowed by MergeBack.
 		// Default auto-yes; --confirm restores prompts; -y still auto-yes.
-		return runMergeBack(workDir, wrkHome, confirmFromStdin, planAssumeYes(assumeYes, forceConfirm), syncFlag, tagNext, pushFlag, forcePush, reinstallLocal, dryRun, colorFlag, noColorFlag, st, shipIdx)
+		return runMergeBack(workDir, wrkHome, confirmFromStdin, planAssumeYes(assumeYes, forceConfirm), syncFlag, tagNext, pushFlag, forcePush, reinstallLocal, dryRun, fetchFlag, noFetchFlag, fetchTimeout, colorFlag, noColorFlag, st, shipIdx)
 	}
 	// Multi-stage without done/merge-back: fixed order on activeRoot (= cwd toplevel).
 	// Stages: gen-commit|manual-commit → sync → tag-next → push → pr → reinstall-local → exec.
@@ -1817,6 +1837,10 @@ Flags:
   --include-worktrees             with --scan-git-repos: also list linked worktrees
   --github                        with --projects: only show projects whose origin is github.com
   --fetch                         with --projects or --status: fetch upstream before Remote: compare
+                                  with --merge-back / --done: require a successful fetch of main's
+                                  upstream before landing (60s budget; failure stops the land)
+  --no-fetch                      with --merge-back / --done: skip the pre-land fetch entirely
+  --fetch-timeout <duration>      budget for that fetch, e.g. 30s or 2m; overrides the 5s/60s default
   -v, --verbose                   log major git commands and go mod tidy to stderr
                                   (ignored with --here / --no-new-terminal)
   --add <dir>                     manually record a main repository path
@@ -2521,7 +2545,38 @@ func runActiveRootPipeline(workDir string, genCommitMsg bool, genCommitArgs []st
 	return nil
 }
 
-func runDone(workDir, wrkHome string, confirmFromStdin, yesFlag, forceConfirm, noInModuleReplace, noCd, forceCd bool, execArgs []string, withSync, withTagNext, withPush, forcePush, withReinstallLocal, dryRun bool, colorFlag, noColorFlag bool, st *composeStageWriter, shipIdx int) error {
+
+// landFetchPolicy turns the fetch flags into the library's policy.
+//
+//	(default)      -> advisory, 5s:  an unreachable upstream warns and the land proceeds
+//	--fetch        -> required, 60s: an unreachable upstream stops the land
+//	--no-fetch     -> required? no: the refresh is turned off entirely
+//
+// --fetch-timeout overrides the budget in both cases. It replaces the default
+// rather than adding to it, so a caller who says 120s gets 120s.
+func landFetchPolicy(fetch, noFetch bool, timeout *time.Duration) landFetch {
+	if noFetch {
+		return landFetch{noFetch: true}
+	}
+	mode := worktree.FetchWarn
+	if fetch {
+		mode = worktree.FetchFail
+	}
+	if timeout != nil {
+		return landFetch{mode: mode, timeout: *timeout}
+	}
+	return landFetch{mode: mode} // zero timeout: the library picks for the mode
+}
+
+// landFetch is what the flags resolved to. It exists so both land paths read
+// one value instead of three positional booleans.
+type landFetch struct {
+	mode    worktree.FetchFailureMode
+	timeout time.Duration
+	noFetch bool
+}
+
+func runDone(workDir, wrkHome string, confirmFromStdin, yesFlag, forceConfirm, noInModuleReplace, noCd, forceCd bool, execArgs []string, withSync, withTagNext, withPush, forcePush, withReinstallLocal, dryRun bool, fetch, noFetch bool, fetchTimeout *time.Duration, colorFlag, noColorFlag bool, st *composeStageWriter, shipIdx int) error {
 	// Shell process cwd (inherited from interactive shell), not merely workDir.
 	// Used after remove to decide whether auto-cd is needed.
 	shellCwd, _ := processCwd()
@@ -2604,13 +2659,17 @@ func runDone(workDir, wrkHome string, confirmFromStdin, yesFlag, forceConfirm, n
 	var result *worktree.MergeBackResult
 	err = runWithWritersAsStdio(landOut, landErrW, func() error {
 		var mbErr error
+		policy := landFetchPolicy(fetch, noFetch, fetchTimeout)
 		result, mbErr = worktree.MergeBack(worktree.MergeBackOptions{
-			SourcePath: checkoutRoot,
-			TargetPath: "",
-			Remove:     true,
-			DryRun:     dryRun,
-			TmpDir:     filepath.Join(wrkHome, "worktrees"),
-			StashLabel: "wrk-merge-back",
+			SourcePath:   checkoutRoot,
+			TargetPath:   "",
+			Remove:       true,
+			DryRun:       dryRun,
+			TmpDir:       filepath.Join(wrkHome, "worktrees"),
+			StashLabel:   "wrk-merge-back",
+			FetchFailure: policy.mode,
+			FetchTimeout: policy.timeout,
+			NoFetch:      policy.noFetch,
 			Confirm: func(plan worktree.MergeBackPlan) (bool, error) {
 				return worktree.PromptConfirmPlan(plan, confirmFromStdin, ownAssumeYes)
 			},
@@ -2660,7 +2719,7 @@ func runDone(workDir, wrkHome string, confirmFromStdin, yesFlag, forceConfirm, n
 	return nil
 }
 
-func runMergeBack(workDir, wrkHome string, confirmFromStdin, assumeYes, withSync, withTagNext, withPush, forcePush, withReinstallLocal, dryRun bool, colorFlag, noColorFlag bool, st *composeStageWriter, shipIdx int) error {
+func runMergeBack(workDir, wrkHome string, confirmFromStdin, assumeYes, withSync, withTagNext, withPush, forcePush, withReinstallLocal, dryRun bool, fetch, noFetch bool, fetchTimeout *time.Duration, colorFlag, noColorFlag bool, st *composeStageWriter, shipIdx int) error {
 	checkoutRoot, err := requireLinkedWorktree(workDir, "--merge-back")
 	if err != nil {
 		return err
@@ -2686,11 +2745,15 @@ func runMergeBack(workDir, wrkHome string, confirmFromStdin, assumeYes, withSync
 	var mb *workops.MergeBackResult
 	err = runWithWritersAsStdio(landOut, landErrW, func() error {
 		var mbErr error
+		policy := landFetchPolicy(fetch, noFetch, fetchTimeout)
 		mb, mbErr = workops.MergeBackFull(context.Background(), workops.MergeBackOptions{
-			WorktreeDir: checkoutRoot,
-			Sync:        false,
-			DryRun:      dryRun,
-			WrkHome:     wrkHome,
+			WorktreeDir:  checkoutRoot,
+			Sync:         false,
+			DryRun:       dryRun,
+			WrkHome:      wrkHome,
+			FetchFailure: policy.mode,
+			FetchTimeout: policy.timeout,
+			NoFetch:      policy.noFetch,
 			Confirm: func(plan worktree.MergeBackPlan) (bool, error) {
 				return worktree.PromptConfirmPlan(plan, confirmFromStdin, assumeYes)
 			},

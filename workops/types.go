@@ -1,6 +1,10 @@
 package workops
 
-import "github.com/xhd2015/dot-pkgs/go-pkgs/git/worktree"
+import (
+	"time"
+
+	"github.com/xhd2015/dot-pkgs/go-pkgs/git/worktree"
+)
 
 // StatusReport is a structured checkout report for Status.
 type StatusReport struct {
@@ -29,6 +33,14 @@ type MergeBackOptions struct {
 	Sync        bool
 	DryRun      bool
 	WrkHome     string
+	// FetchFailure decides what an unreachable upstream means for the pre-land
+	// refresh of main. Zero is FetchWarn (advisory, land proceeds).
+	FetchFailure worktree.FetchFailureMode
+	// FetchTimeout bounds that fetch. Zero uses the library default for
+	// FetchFailure (5s advisory, 60s required).
+	FetchTimeout time.Duration
+	// NoFetch turns the pre-land refresh off entirely (--no-fetch).
+	NoFetch bool
 	// Confirm is called when the land plan needs user confirmation.
 	// nil means auto-confirm (library / hermetic tests).
 	// CLI injects worktree.PromptConfirmPlan.

@@ -56,6 +56,9 @@ func MergeBackFull(ctx context.Context, opts MergeBackOptions) (*MergeBackResult
 		DryRun:     opts.DryRun,
 		TmpDir:     tmpDir,
 		StashLabel: "wrk-merge-back",
+		FetchTimeout: opts.FetchTimeout,
+		FetchFailure: opts.FetchFailure,
+		NoFetch:      opts.NoFetch,
 		Confirm:    confirm,
 	})
 	if err != nil {

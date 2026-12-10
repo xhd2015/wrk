@@ -8,25 +8,14 @@ import (
 	"strings"
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/worktree"
-	"github.com/xhd2015/gitops/git"
-
-	"github.com/xhd2015/wrk/workops"
 )
 
-// IsWipSubject reports whether a commit subject is a WIP commit for sync pass-1.
-// After trimming surrounding whitespace, match is case-insensitive prefix any of:
+// IsWipSubject reports whether a commit subject marks work in progress.
 //
-//	wip:  |  wip(  |  [wip]
-//
-// Empty / whitespace-only subjects and mid-string-only occurrences are not WIP.
+// The rule itself lives in the shared library, which owns the sync passes; this
+// is a re-export so CLI callers and the wrk doctests keep one import.
 func IsWipSubject(subject string) bool {
-	s := strings.ToLower(strings.TrimSpace(subject))
-	if s == "" {
-		return false
-	}
-	return strings.HasPrefix(s, "wip:") ||
-		strings.HasPrefix(s, "wip(") ||
-		strings.HasPrefix(s, "[wip]")
+	return worktree.IsWipSubject(subject)
 }
 
 // SyncResult is the outcome of one runSync / runSyncOpts pass.
@@ -77,7 +66,6 @@ func runSyncWithColorTo(workDir string, dryRun, color, noColor bool, out, errW i
 
 func runSyncOpts(workDir string, opts syncOpts) (SyncResult, error) {
 	var empty SyncResult
-	dryRun := opts.DryRun
 	outW, errW := opts.Out, opts.Err
 	if outW == nil {
 		outW = os.Stdout
@@ -101,171 +89,53 @@ func runSyncOpts(workDir string, opts syncOpts) (SyncResult, error) {
 	if err != nil {
 		return empty, err
 	}
-
-	mainBranch, err := worktree.ReadBranch(mainRepo)
+	branch, err := worktree.ReadBranch(mainRepo)
 	if err != nil {
 		return empty, err
 	}
-	if mainBranch == "" || mainBranch == "HEAD" {
+	if branch == "" || branch == "HEAD" {
 		return empty, fmt.Errorf("wrk: main repository is in detached HEAD (not on a named branch)")
 	}
 
-	// mainTipRef is used for CompareBranches / WIP range checks. When composition
-	// dry-run pretends the planned merge already landed, use that commit SHA.
-	mainTipRef := mainBranch
-	if opts.PretendMainAt != "" {
-		mainTipRef = opts.PretendMainAt
-	}
-
-	linked, err := worktree.ListLinked(mainRepo)
-	if err != nil {
-		return empty, err
-	}
-
+	// The sync itself lives in the shared library: wrk and eluc's Code tab run
+	// the same two passes, and keeping a copy here is what let them drift.
 	var details []string
-	intoMain, intoWT, skipped := 0, 0, 0
-	// Paths already warned/skipped (detached, dead, etc.) — do not double-count.
-	skipOnce := map[string]struct{}{}
-
-	// Pass 1: harvest main ← each linked named-branch worktree.
-	for _, entry := range linked {
-		key := syncEntryKey(entry)
-		if worktree.IsDead(entry.Path) {
-			if _, seen := skipOnce[key]; !seen {
-				fmt.Fprintf(errW, "warning: skip %s: dead worktree\n", entry.Path)
-				skipOnce[key] = struct{}{}
-				skipped++
+	summary, err := worktree.SyncLinked(mainRepo, worktree.SyncOptions{
+		DryRun:        opts.DryRun,
+		PretendMainAt: opts.PretendMainAt,
+		OnEvent: func(ev worktree.SyncEvent) {
+			if ev.Skipped() {
+				fmt.Fprintf(errW, "warning: skip %s: %s%s\n", syncEventLabel(ev), ev.SkipReason, ev.Hint)
+				return
 			}
-			continue
-		}
-		if entry.Branch == "" {
-			if _, seen := skipOnce[key]; !seen {
-				fmt.Fprintf(errW, "warning: skip %s: detached HEAD\n", entry.Path)
-				skipOnce[key] = struct{}{}
-				skipped++
-			}
-			continue
-		}
-
-		// Refresh main tip for successive FF harvests (or pretend tip on dry-run compose).
-		cmp, err := git.CompareBranches(mainRepo, mainTipRef, entry.Branch)
-		if err != nil {
-			return empty, err
-		}
-		switch cmp.Relation {
-		case git.BranchRelationSame, git.BranchRelationBIsAncestorOfA:
-			// Identical or wt behind main: silent no-op for pass 1.
-			continue
-		case git.BranchRelationDiverged:
-			if _, seen := skipOnce[key]; !seen {
-				fmt.Fprintf(errW, "warning: skip %s: diverged from main%s\n", entry.Branch, workops.DivergedAdoptHint(mainRepo, mainTipRef, entry.Branch))
-				skipOnce[key] = struct{}{}
-				skipped++
-			}
-			continue
-		case git.BranchRelationAIsAncestorOfB:
-			// main is ancestor of wt → wt strictly ahead; candidate for harvest.
-		default:
-			continue
-		}
-
-		if err := worktree.IsClean(mainRepo); err != nil {
-			if _, seen := skipOnce[key]; !seen {
-				fmt.Fprintf(errW, "warning: skip %s: dirty main\n", entry.Branch)
-				skipOnce[key] = struct{}{}
-				skipped++
-			}
-			continue
-		}
-
-		if short, subject, ok, err := findFirstWipInRange(mainRepo, mainTipRef, entry.Branch); err != nil {
-			return empty, err
-		} else if ok {
-			if _, seen := skipOnce[key]; !seen {
-				fmt.Fprintf(errW, "warning: skip %s: wip commit in range (%s %s)\n", entry.Branch, short, subject)
-				skipOnce[key] = struct{}{}
-				skipped++
-			}
-			continue
-		}
-
-		n := cmp.CommitsAheadB
-		details = append(details, syncDetailPass1Line(entry.Branch, n))
-		if !dryRun {
-			if err := gitRunDir(mainRepo, "merge", "--ff-only", "--quiet", entry.Branch); err != nil {
-				return empty, fmt.Errorf("git merge --ff-only %s: %w", entry.Branch, err)
-			}
-			// Real harvest moves main tip; keep subsequent compares accurate.
-			mainTipRef = mainBranch
-		}
-		intoMain++
-	}
-
-	// Pass 2: distribute each linked named-branch worktree ← main.
-	for _, entry := range linked {
-		key := syncEntryKey(entry)
-		if _, seen := skipOnce[key]; seen {
-			continue
-		}
-		if worktree.IsDead(entry.Path) {
-			fmt.Fprintf(errW, "warning: skip %s: dead worktree\n", entry.Path)
-			skipOnce[key] = struct{}{}
-			skipped++
-			continue
-		}
-		if entry.Branch == "" {
-			fmt.Fprintf(errW, "warning: skip %s: detached HEAD\n", entry.Path)
-			skipOnce[key] = struct{}{}
-			skipped++
-			continue
-		}
-
-		cmp, err := git.CompareBranches(mainRepo, mainTipRef, entry.Branch)
-		if err != nil {
-			return empty, err
-		}
-		switch cmp.Relation {
-		case git.BranchRelationSame, git.BranchRelationAIsAncestorOfB:
-			// Identical or wt still ahead of main: silent no-op for pass 2.
-			continue
-		case git.BranchRelationDiverged:
-			fmt.Fprintf(errW, "warning: skip %s: diverged from main%s\n", entry.Branch, workops.DivergedAdoptHint(mainRepo, mainTipRef, entry.Branch))
-			skipOnce[key] = struct{}{}
-			skipped++
-			continue
-		case git.BranchRelationBIsAncestorOfA:
-			// wt is ancestor of main → main strictly ahead; candidate for distribute.
-		default:
-			continue
-		}
-
-		if err := worktree.IsClean(entry.Path); err != nil {
-			fmt.Fprintf(errW, "warning: skip %s: dirty worktree\n", entry.Branch)
-			skipOnce[key] = struct{}{}
-			skipped++
-			continue
-		}
-
-		n := cmp.CommitsAheadA
-		details = append(details, syncDetailPass2Line(entry.Branch, n))
-		if !dryRun {
-			if err := gitRunDir(entry.Path, "merge", "--ff-only", "--quiet", mainBranch); err != nil {
-				return empty, fmt.Errorf("git merge --ff-only %s: %w", mainBranch, err)
-			}
-		}
-		intoWT++
+			details = append(details, syncDetailLine(ev))
+		},
+	})
+	if err != nil {
+		return empty, fmt.Errorf("wrk: %w", err)
 	}
 
 	colorOn := resolveStdoutColor(opts.Color, opts.NoColor)
-	writeSyncStdoutTo(outW, details, intoMain, intoWT, skipped, dryRun, colorOn)
-	return SyncResult{IntoMain: intoMain, IntoWT: intoWT, Skipped: skipped}, nil
+	writeSyncStdoutTo(outW, details, summary.IntoMain, summary.IntoWT, summary.Skipped, opts.DryRun, colorOn)
+	return SyncResult{IntoMain: summary.IntoMain, IntoWT: summary.IntoWT, Skipped: summary.Skipped}, nil
 }
 
-func syncEntryKey(e worktree.Entry) string {
-	if e.Path != "" {
-		return e.Path
+// syncEventLabel is what a warning names: the branch when there is one, the
+// path otherwise (a dead worktree or a detached HEAD has no branch).
+func syncEventLabel(ev worktree.SyncEvent) string {
+	if ev.Branch != "" {
+		return ev.Branch
 	}
-	return e.Branch
+	return ev.Path
+}
+
+// syncDetailLine renders one completed step: which way the commits moved and
+// how many.
+func syncDetailLine(ev worktree.SyncEvent) string {
+	if ev.Pass == worktree.SyncPassHarvest {
+		return fmt.Sprintf("main ← %s  (+%d %s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved))
+	}
+	return fmt.Sprintf("%s ← main  (+%d %s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved))
 }
 
 func syncCommitWord(n int) string {
@@ -308,37 +178,4 @@ func writeSyncStdoutTo(out io.Writer, details []string, intoMain, intoWT, skippe
 	b.WriteString(formatSyncSummaryLine(intoMain, intoWT, skipped, colorOn))
 	b.WriteByte('\n')
 	fmt.Fprint(out, b.String())
-}
-
-// findFirstWipInRange walks commits in mainBranch..wtBranch oldest-first and
-// returns the first WIP subject's short=7 hash and subject when found.
-func findFirstWipInRange(repo, mainBranch, wtBranch string) (short, subject string, found bool, err error) {
-	// %H full hash, then subject; reverse = chronological (oldest first).
-	out, err := gitOutputDir(repo, "log", "--reverse", "--format=%H\t%s", mainBranch+".."+wtBranch)
-	if err != nil {
-		return "", "", false, fmt.Errorf("git log %s..%s: %w", mainBranch, wtBranch, err)
-	}
-	out = strings.TrimSpace(out)
-	if out == "" {
-		return "", "", false, nil
-	}
-	for _, line := range strings.Split(out, "\n") {
-		hash, subj, ok := strings.Cut(line, "\t")
-		if !ok {
-			continue
-		}
-		if !IsWipSubject(subj) {
-			continue
-		}
-		shortOut, err := gitOutputDir(repo, "rev-parse", "--short=7", hash)
-		if err != nil {
-			// Fall back to first 7 chars of the full hash.
-			if len(hash) >= 7 {
-				return hash[:7], subj, true, nil
-			}
-			return hash, subj, true, nil
-		}
-		return strings.TrimSpace(shortOut), subj, true, nil
-	}
-	return "", "", false, nil
 }
