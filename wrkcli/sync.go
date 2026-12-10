@@ -9,6 +9,8 @@ import (
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/worktree"
 	"github.com/xhd2015/gitops/git"
+
+	"github.com/xhd2015/wrk/workops"
 )
 
 // IsWipSubject reports whether a commit subject is a WIP commit for sync pass-1.
@@ -156,7 +158,7 @@ func runSyncOpts(workDir string, opts syncOpts) (SyncResult, error) {
 			continue
 		case git.BranchRelationDiverged:
 			if _, seen := skipOnce[key]; !seen {
-				fmt.Fprintf(errW, "warning: skip %s: diverged from main\n", entry.Branch)
+				fmt.Fprintf(errW, "warning: skip %s: diverged from main%s\n", entry.Branch, workops.DivergedAdoptHint(mainRepo, mainTipRef, entry.Branch))
 				skipOnce[key] = struct{}{}
 				skipped++
 			}
@@ -227,7 +229,7 @@ func runSyncOpts(workDir string, opts syncOpts) (SyncResult, error) {
 			// Identical or wt still ahead of main: silent no-op for pass 2.
 			continue
 		case git.BranchRelationDiverged:
-			fmt.Fprintf(errW, "warning: skip %s: diverged from main\n", entry.Branch)
+			fmt.Fprintf(errW, "warning: skip %s: diverged from main%s\n", entry.Branch, workops.DivergedAdoptHint(mainRepo, mainTipRef, entry.Branch))
 			skipOnce[key] = struct{}{}
 			skipped++
 			continue

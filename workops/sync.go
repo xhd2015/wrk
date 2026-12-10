@@ -3,6 +3,7 @@ package workops
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/worktree"
@@ -275,4 +276,35 @@ func findFirstWipInRange(repo, mainBranch, wtBranch string) (short, subject stri
 		return strings.TrimSpace(shortOut), subj, true, nil
 	}
 	return "", "", false, nil
+}
+
+// DivergedAdoptHint returns a trailing note for a diverged-branch skip when the
+// branch contributes no patch of its own — every commit it carries is already
+// in main under a different hash. That happens after an upstream rebase moved
+// main's commits: the branch's content is identical to main's, but the hashes
+// differ, so plain FF sync sees divergence.
+//
+// The note names the one command that fixes it. Adopting main's history is
+// still the user's decision, so nothing here rewrites the branch.
+func DivergedAdoptHint(mainRepo, mainTipRef, branch string) string {
+	out, err := gitRunOutput(mainRepo, "rev-list", "--right-only", "--cherry-pick", "--no-merges", "--count", mainTipRef+"..."+branch)
+	if err != nil {
+		return ""
+	}
+	if strings.TrimSpace(out) != "0" {
+		// The branch has patches of its own: adoption would drop them.
+		return ""
+	}
+	return " (patch-identical to main; run `wrk --merge-back` in it to adopt main's history)"
+}
+
+// gitRunOutput runs git in dir and returns trimmed stdout.
+func gitRunOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
