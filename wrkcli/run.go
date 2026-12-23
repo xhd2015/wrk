@@ -1220,7 +1220,7 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 	if jsonFlag && mergeBack {
 		return fmt.Errorf("wrk: --json is not valid with --merge-back")
 	}
-		jsonWithShowGraph := unwind && showGraph
+	jsonWithShowGraph := unwind && showGraph
 	jsonWithVerify := unwind && verify
 	if jsonFlag && !tagNext && !jsonWithShowGraph && !jsonWithVerify {
 		return fmt.Errorf("wrk: --json is only valid with --tag-next or --unwind --show-graph or --unwind --verify")
@@ -2277,6 +2277,7 @@ func pathUnderAnyRoot(path string, roots []string) bool {
 }
 
 func runAdd(wrkHome, addDir string) error {
+	addDir = pathfmt.ExpandHome(addDir)
 	abs, err := filepath.Abs(addDir)
 	if err != nil {
 		return fmt.Errorf("resolve dir: %w", err)
@@ -2307,6 +2308,7 @@ func runAdd(wrkHome, addDir string) error {
 }
 
 func runRemove(wrkHome, removeDir string) error {
+	removeDir = pathfmt.ExpandHome(removeDir)
 	abs, err := filepath.Abs(removeDir)
 	if err != nil {
 		return fmt.Errorf("resolve dir: %w", err)
@@ -2544,7 +2546,6 @@ func runActiveRootPipeline(workDir string, genCommitMsg bool, genCommitArgs []st
 	}
 	return nil
 }
-
 
 // landFetchPolicy turns the fetch flags into the library's policy.
 //

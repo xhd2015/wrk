@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 )
 
 // projectsFile is the on-disk projects.json schema (compatible with wrk storage).
@@ -52,7 +54,7 @@ func ListProjects(wrkHome string) ([]Project, error) {
 
 	out := make([]Project, 0, len(pf.Projects))
 	for _, p := range pf.Projects {
-		path, nerr := normalizeAbs(p.Path)
+		path, nerr := normalizeAbs(pathfmt.ExpandHome(p.Path))
 		if nerr != nil {
 			path = filepath.Clean(p.Path)
 		}

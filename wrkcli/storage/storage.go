@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/worktree"
+	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 )
 
 const (
@@ -45,6 +46,7 @@ type Event struct {
 
 // NormalizePath returns an absolute path, resolving symlinks when possible.
 func NormalizePath(path string) string {
+	path = pathfmt.ExpandHome(path)
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return filepath.Clean(path)
@@ -109,6 +111,9 @@ func SaveProjects(wrkHome string, pf ProjectsFile) error {
 	if err := os.MkdirAll(wrkHome, 0o755); err != nil {
 		return fmt.Errorf("create wrk home: %w", err)
 	}
+	for i := range pf.Projects {
+		pf.Projects[i].Path = pathfmt.FoldHome(NormalizePath(pf.Projects[i].Path))
+	}
 	data, err := json.Marshal(pf)
 	if err != nil {
 		return err
@@ -139,7 +144,7 @@ func RecordProject(wrkHome, path, source string) error {
 	}
 	pf.Version = 1
 	pf.Projects = append(pf.Projects, Project{
-		Path:    path,
+		Path:    pathfmt.FoldHome(path),
 		AddedAt: time.Now().UTC().Format(time.RFC3339),
 		Source:  source,
 	})
