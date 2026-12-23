@@ -813,12 +813,13 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 	// --json multi-stage is rejected later with a --json-named error (not here).
 	if syncFlag {
 		// Pipeline partners (done/merge-back/tag-next/push/reinstall/gen-commit/exec)
-		// are intentionally excluded so multi-stage composition is allowed.
+		// and the land's fetch modifiers (--fetch/--no-fetch) are intentionally
+		// excluded so multi-stage composition is allowed.
 		// --main is a scope modifier for the activeRoot pipeline (not otherMode).
 		otherMode := list || status || repos || projects || projectsDepGraph ||
 			addFlagSet || removeFlagSet || whereFlagSet || bringMode ||
 			taskFlagSet || setTaskFlagSet ||
-			cd || fetchFlag || spawnTarget != ""
+			cd || spawnTarget != ""
 		// Bare --sync --json (no tag-next) still exclusive; multi-stage +json named later.
 		if jsonFlag && !tagNext {
 			otherMode = true
@@ -1158,15 +1159,16 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 		otherMode := list || status || repos || projects || projectsDepGraph ||
 			addFlagSet || removeFlagSet || whereFlagSet || bringMode ||
 			cd || taskFlagSet || setTaskFlagSet ||
-			spawnTarget != "" || jsonFlag || fetchFlag
+			spawnTarget != "" || jsonFlag
 		if done || mergeBack {
-			// Primary compose: post stages and done modifiers are allowed.
+			// Primary compose: post stages, the land's fetch modifiers
+			// (--fetch/--no-fetch) and done modifiers are allowed.
 		} else if !tagNext && !syncFlag && !pushFlag && !genCommitMsg && !manualCommit && !hasExec {
 			// Bare / --main reinstall only: exclusive with primary-only modifiers.
-			otherMode = otherMode || confirmFromStdin || forceConfirm || noInModuleReplace || noCd || forceCd
+			otherMode = otherMode || confirmFromStdin || forceConfirm || noInModuleReplace || noCd || forceCd || fetchFlag
 		} else {
 			// Multi-stage without primary: still reject done-only modifiers.
-			otherMode = otherMode || confirmFromStdin || forceConfirm || noInModuleReplace || noCd || forceCd
+			otherMode = otherMode || confirmFromStdin || forceConfirm || noInModuleReplace || noCd || forceCd || fetchFlag
 		}
 		if otherMode {
 			return fmt.Errorf("wrk: --reinstall-local is mutually exclusive with other modes")
@@ -1247,7 +1249,7 @@ func run(origWd string, args []string, ctx *invocationContext, opts RunOpts) err
 		otherMode := list || status || repos || projects || projectsDepGraph ||
 			addFlagSet || removeFlagSet || whereFlagSet || bringMode ||
 			taskFlagSet || setTaskFlagSet || cd || mainFlag ||
-			newFlag || webFlag || scanGitRepos || spawnTarget != "" || jsonFlag || fetchFlag
+			newFlag || webFlag || scanGitRepos || spawnTarget != "" || jsonFlag
 		if otherMode {
 			return fmt.Errorf("wrk: --commit is mutually exclusive with other modes")
 		}

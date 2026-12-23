@@ -97,3 +97,26 @@ func TestCaptureStdinIsPipeWhenSet(t *testing.T) {
 		t.Fatalf("stdin data=%q want n\\n", string(buf[:n]))
 	}
 }
+
+// TestCapturePipelineFetchComposesWithSyncAndReinstall pins the default publish
+// line the wrk-pipeline skill teaches: --fetch/--no-fetch are land modifiers, so
+// they compose with the post stages (--sync, --reinstall-local) the same way the
+// other stages do. The command is expected to stop later (there is no repository
+// here), never at flag validation.
+func TestCapturePipelineFetchComposesWithSyncAndReinstall(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(t.TempDir(), ".wrk")
+	cases := [][]string{
+		{"--merge-back", "--fetch", "--push", "--sync", "--reinstall-local", "--dry-run"},
+		{"--merge-back", "--no-fetch", "--push", "--sync", "--reinstall-local", "--dry-run"},
+		{"--merge-back", "--fetch", "--tag-next", "--push", "--sync", "--reinstall-local", "--dry-run"},
+		{"--add-all", "--commit", "-m", "x", "--merge-back", "--fetch", "--push", "--sync", "--reinstall-local", "--dry-run"},
+	}
+	for _, args := range cases {
+		res := Capture(CaptureOpts{Args: args, Dir: dir, Env: []string{"WRK_HOME=" + home}})
+		lower := strings.ToLower(res.Stderr)
+		if strings.Contains(lower, "mutually exclusive") || strings.Contains(lower, "only valid with") {
+			t.Fatalf("%v rejected at flag validation: %q", args, res.Stderr)
+		}
+	}
+}

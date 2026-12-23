@@ -25,7 +25,7 @@ Ends at merge-back; worktree removal is a separate, user-requested step (see
 
 ## When not to use
 
-- Nothing in this session imports the repo → merge-back only, no tag, no bump
+- Nothing in this session imports the repo → merge-back + push, no tag, no bump
 - Only editing dependency source, not shipping → `edit-dependency-code`
 - Do not use this skill to bump unrelated registered importers
 - Full flag reference → `wrk --help`
@@ -52,17 +52,18 @@ publish the consumer before bumping that importer. Stop there.
 
 ```bash
 # clean tree
-wrk --merge-back --tag-next --push --sync --reinstall-local
+wrk --merge-back --fetch --tag-next --push --sync --reinstall-local
 
 # dirty tree: commit first, same land flags after
 wrk --add-all --commit -m "<summary>" \
-  --merge-back --tag-next --push --sync --reinstall-local
+  --merge-back --fetch --tag-next --push --sync --reinstall-local
 ```
 
 | Flag | Role |
 |------|------|
 | `--add-all --commit -m` | Dirty only; stage + commit with a real message |
 | `--merge-back` | Land the branch onto main |
+| `--fetch` | Require a fresh upstream before landing: refresh main from its upstream with a 60s budget; a failed fetch stops the land (without it the refresh is soft: 5s, warn and land) |
 | `--tag-next` | Tag the landed tip with the next version |
 | `--push` | Push main **and** the new tag, so consumers can resolve it |
 | `--sync` | Fan main tip into other worktrees |
@@ -96,17 +97,19 @@ wrk --add-all --commit -m "dep: <module> vA -> vB"
 after 1a, or each in-context consumer worktree after 1b.
 
 ```bash
-# consumer: nothing in context imports it, so no tag and no push. Its dep:
+# consumer: nothing in context imports it, so no tag. Its dep:
 # commit already exists, so the tree is clean — no --commit here.
-wrk --merge-back --sync --reinstall-local
+wrk --merge-back --fetch --push --sync --reinstall-local
 
 # dependency: publish its next tag as part of the land
-wrk --merge-back --tag-next --push --sync --reinstall-local
+wrk --merge-back --fetch --tag-next --push --sync --reinstall-local
 ```
 
-`--merge-back` lands onto that repo's main; `--sync` fans the tip into its other
-worktrees. The worktree still exists until cleanup. Do not merge-back a session
-worktree the user did not ask to land.
+`--merge-back` lands onto that repo's main; `--fetch` refreshes main from its
+upstream before landing, `--push` publishes main (plus the tag when tagging),
+and `--sync` fans the tip into its other worktrees. The worktree still exists
+until cleanup. Do not merge-back a session worktree the user did not ask to
+land.
 
 ## 3. Cleanup
 
@@ -135,7 +138,8 @@ any in-context consumer that needed no change.
 
 - Bumping consumers before the dependency tag exists **and** is pushed
 - Bumping a repo that is not in this session
-- `--tag-next` / `--push` on a consumer with no dependents
+- `--tag-next` on a consumer with no dependents (it still merges back and pushes, but has nothing to tag)
+- Landing without `--fetch` while main may be behind its upstream (use `--no-fetch` only when main is known current)
 - Forgetting `go mod tidy`, leaving `go.sum` stale
 - Bumping a consumer in its main checkout while a worktree holds the real branch
 - `--done` before merge-back, dropping commits that only exist on the worktree

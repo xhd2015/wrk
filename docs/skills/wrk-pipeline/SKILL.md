@@ -2,9 +2,10 @@
 name: wrk-pipeline
 description: >-
   Three-phase wrk lifecycle (PR optional): prepare (bring), PR (commit + open
-  PR), publish (merge-back + tag/push/sync/reinstall). Removing the worktree
-  (`wrk --done`) is a separate fourth step the user must ask for — never part
-  of the default plan. Skip PR and jump to publish when no review PR is needed.
+  PR), publish (merge-back with --fetch, push, tag/sync/reinstall). Removing the
+  worktree (`wrk --done`) is a separate fourth step the user must ask for —
+  never part of the default plan. Skip PR and jump to publish when no review PR
+  is needed.
   Triggers: wrk pipeline, ship worktree, wrk --pr, merge-back reinstall,
   /wrk-pipeline. Not for in-tree-only edits without a wrk worktree, or
   multi-agent fan-out (use orchestrate-agent-runners).
@@ -97,16 +98,22 @@ Pick the row that matches what depends on the repo you are shipping:
 
 | Repo kind | Command |
 |-----------|---------|
-| **Consumer** (no project imports it) — clean | `wrk --merge-back --sync --reinstall-local` |
-| **Consumer** — dirty | `wrk --add-all --commit -m "<summary>" --merge-back --sync --reinstall-local` |
+| **Consumer** (no project imports it) — clean | `wrk --merge-back --fetch --push --sync --reinstall-local` |
+| **Consumer** — dirty | `wrk --add-all --commit -m "<summary>" --merge-back --fetch --push --sync --reinstall-local` |
 | **Depended upon** (an in-context consumer imports it) | load **`wrk-pipeline-publish-and-bump`**: tag this repo, then bump only those in-context consumers |
+
+Both consumer rows carry `--fetch` and `--push`: the pre-land refresh makes the
+push fast-forwardable, and `--push` publishes main. Use `--no-fetch` only when
+main is known current, and drop `--push` only when the repo has no upstream.
 
 | Flag | Role | Needed by |
 |------|------|-----------|
 | `--add-all --commit -m` | Dirty only; real message (see overview **Commit**) | both |
 | `--merge-back` | Land branch onto main; worktree may remain until Cleanup | both |
+| `--fetch` | Require a fresh upstream before landing: refresh main from its upstream with a 60s budget; a failed fetch stops the land. Without it the refresh is soft: 5s, a skipped fetch warns and the land continues. | both |
+| `--no-fetch` | Skip that refresh entirely — no network call, no warning. | both |
 | `--tag-next` | Tag the landed tip with the next version | depended upon |
-| `--push` | Push main and the new tag; also lease-updates `origin/<worktree-branch>` when that ref already exists | depended upon |
+| `--push` | Push main; with `--tag-next` also the new tag; also lease-updates `origin/<worktree-branch>` when that ref already exists | both |
 | `--sync` | Fan main tip into other worktrees | both |
 | `--reinstall-local` | Reinstall local bins from the landed tree | both |
 
@@ -144,6 +151,7 @@ Removes the worktree (and branch per wrk). Source of truth is **main** after mer
 - Auto-chaining Publish → Cleanup without the user asking
 - Treating Cleanup as the pipeline's default last step, adding it to a todo list, or running `--done` because the code work is "finished"
 - Reading "merge / ship / land / install" as permission to remove the worktree
-- Tagging or pushing a **consumer** that nothing imports (it needs merge-back only)
+- Tagging a **consumer** that nothing imports (`--tag-next` is for depended-upon repos; a consumer still merges back and pushes)
+- Landing without `--fetch` while main may be behind its upstream, then hitting a non-fast-forward push (`--no-fetch` is for a main known current)
 - `--done` after PR-only while land was still intended, or before merge-back with unmerged work only on the worktree
 - Editing dependency source anywhere other than the brought `external/…` path
