@@ -20,6 +20,7 @@ import (
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/scan_repo"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/worktree"
+	bringpkg "github.com/xhd2015/dot-pkgs/go-pkgs/gotool/bring"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/gotool/mod/scan"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/gotool/replace"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/gotool/resolve"
@@ -3722,54 +3723,13 @@ func planExternalWorktreePath(consumerTop, depPath string) (externalPath, branch
 }
 
 // createExternalWorktreeForRepo materializes the external worktree for the dep
-// repo resolved from depPath under {consumerTop}/external/ and returns its path.
-// It plans the path via planExternalWorktreePath (so dry-run and real runs
-// agree on naming), then creates the external dir, ensures .gitignore when the
-// consumer parent is a git repo, and adds the worktree. It does NOT add a
-// replace directive or run tidy.
-//
-// Policy A: when planExternalWorktreePath reuses an existing external path, this
-// still ensures /external gitignore (git parents only) but does not create a new
-// worktree/branch. Non-git consumerTop (e.g. --bring from a plain dir) skips
-// ensureGitignoreExternal entirely.
+// repo under {consumerTop}/external/ through dot-pkgs' shared bring core.
 func createExternalWorktreeForRepo(consumerTop, depPath string) (externalPath string, err error) {
-	externalPath, branch, err := planExternalWorktreePath(consumerTop, depPath)
+	plan, err := bringpkg.EnsureExternal(consumerTop, depPath)
 	if err != nil {
 		return "", err
 	}
-
-	externalDir := filepath.Join(consumerTop, "external")
-	if err := os.MkdirAll(externalDir, 0o755); err != nil {
-		return "", fmt.Errorf("create external dir: %w", err)
-	}
-	// Only write /external into .gitignore when the parent is a git repository.
-	// --bring from a non-git cwd must not create a .gitignore there.
-	if worktree.IsInsideWorkTree(consumerTop) {
-		if err := ensureGitignoreExternal(consumerTop); err != nil {
-			return "", err
-		}
-	}
-
-	// Reuse path: already on disk as a live linked worktree — no git worktree add.
-	if st, err := os.Stat(externalPath); err == nil && st.IsDir() && worktree.IsLinked(externalPath) {
-		return externalPath, nil
-	}
-	if branch == "" {
-		return "", fmt.Errorf("wrk: internal: planned new external path without branch: %s", externalPath)
-	}
-
-	depSource, err := worktree.ShowToplevel(depPath)
-	if err != nil {
-		return "", err
-	}
-	depMain, err := worktree.ResolveMainRepo(depSource)
-	if err != nil {
-		return "", err
-	}
-	if err := createExternalWorktree(depMain, depPath, externalPath, branch); err != nil {
-		return "", err
-	}
-	return externalPath, nil
+	return plan.ExternalPath, nil
 }
 
 // createExternalWorktree spawns the external dep worktree as a worktree of the
