@@ -135,7 +135,11 @@ func syncDetailLine(ev worktree.SyncEvent) string {
 	if ev.Pass == worktree.SyncPassHarvest {
 		return fmt.Sprintf("main ← %s  (+%d %s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved))
 	}
-	return fmt.Sprintf("%s ← main  (+%d %s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved))
+	suffix := ""
+	if ev.Rebased {
+		suffix = ", rebased"
+	}
+	return fmt.Sprintf("%s ← main  (+%d %s%s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved), suffix)
 }
 
 func syncCommitWord(n int) string {

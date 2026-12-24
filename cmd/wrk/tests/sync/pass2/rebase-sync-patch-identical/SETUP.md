@@ -1,18 +1,19 @@
 # Scenario
 
-**Feature**: a diverged branch that contributes no patch is told how to adopt
+**Feature**: a diverged branch that contributes no patch is rebased onto main by sync
 
 ```
 # main and the worktree each committed the same patch under different hashes
 myrepo + wt/feature-login -> wrk --sync
-  -> warning: skip feature-login: diverged from main (patch-identical to main; …)
-  -> no merge; HEADs unchanged
+  -> feature-login ← main  (+1 commit, rebased)
+  -> synced: 0 into main, 1 into worktrees, 0 skipped
 ```
 
-This is the state left behind when main's own history was rewritten: the
-branch's content equals main's, but its hashes do not, so plain fast-forward
-sync reports divergence and offers nothing. The note names the one command that
-resolves it, and nothing is rewritten automatically.
+This is the state left behind when main's own history was rewritten (fetch +
+rebase onto the upstream): the worktree carries no patch of main's — every
+commit it has is already applied under a different hash — so it is behind in
+content, not a real divergence. Sync rebases it onto main, git skips the
+already-applied commit, and nothing is lost.
 
 ## Steps
 

@@ -36,8 +36,11 @@ bodies must stay GREEN (zero-summary exact stdout; probe helper).
  warning (exit still 0).
 - **Pass 1 (harvest)** — for each linked named-branch worktree: if main is
  dirty → skip that harvest with warning; if not strictly FF-ahead
- (identical / behind / diverged) → skip (diverged warns; identical/behind
- silent, not counted as skipped); if any commit subject in
+ (identical / behind / diverged) → skip (diverged warns unless it is
+ rebase-syncable: a branch that contributes no patch of main's, i.e. every
+ non-merge commit already applied on main under another hash and no merge
+ commit of its own — then pass 2 distributes it like a behind worktree;
+ identical/behind silent, not counted as skipped); if any commit subject in
  `mainBranch..wtBranch` matches `IsWipSubject` → skip with warning naming
  **first** wip short hash + subject; else
  `git -C main merge --ff-only <wtBranch>` (named branch only, never SHA).
@@ -45,7 +48,11 @@ bodies must stay GREEN (zero-summary exact stdout; probe helper).
 - **Pass 2 (distribute)** — for each linked named-branch worktree: if wt dirty
  → skip with warning; if not strictly FF-behind main (identical / ahead /
  diverged) → skip (diverged warns; identical/ahead silent); else
- `git -C wt merge --ff-only <mainBranch>`.
+ `git -C wt merge --ff-only <mainBranch>`. A **rebase-syncable** diverged branch
+ (behind in content, diverged only because main's commits were rewritten) is
+ distributed like a behind one by `git -C wt rebase <mainBranch>`: git skips the
+ already-applied commits and the branch lands on main's tip — no conflict, no
+ lost change; its detail line carries `, rebased`.
 - **Partial skips** — exit **0**; only hard errors (e.g. main detached,
  not-a-repo, flag errors) are non-zero.
 - **Skipped count** — increments only for warned skips (wip range, diverged,
@@ -59,6 +66,7 @@ bodies must stay GREEN (zero-summary exact stdout; probe helper).
  - dry-run summary: `would: synced: %d into main, %d into worktrees, %d skipped\n`
  - pass-1 detail: `main ← <branch> (+N commit|commits)\n`
  - pass-2 detail: `<branch> ← main (+N commit|commits)\n`
+ - rebase-sync detail: `<branch> ← main (+N commit|commits, rebased)\n`
  - dry-run: every line prefixed `would: ` (details + summary)
 - **Stderr warnings (plain when piped)** — examples:
  - `warning: skip <branch>: wip commit in range (<short7> <subject>)`

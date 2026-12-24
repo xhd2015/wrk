@@ -48,7 +48,11 @@ func syncLinkedWorktrees(checkout string, opts syncOptions) error {
 				details = append(details, fmt.Sprintf("main ← %s  (+%d %s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved)))
 				return
 			}
-			details = append(details, fmt.Sprintf("%s ← main  (+%d %s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved)))
+			suffix := ""
+			if ev.Rebased {
+				suffix = ", rebased"
+			}
+			details = append(details, fmt.Sprintf("%s ← main  (+%d %s%s)", ev.Branch, ev.Moved, syncCommitWord(ev.Moved), suffix))
 		},
 	})
 	if err != nil {
