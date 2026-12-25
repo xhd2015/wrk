@@ -1,6 +1,7 @@
 package wrkcli
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,6 +69,46 @@ func TestEnsureWorktreeAdapterCreateReuseAndConflict(t *testing.T) {
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "keep" {
 		t.Fatalf("occupied path changed: %q err=%v", data, err)
+	}
+}
+
+func TestEnsureWorktreeVerboseLogsCommandOnce(t *testing.T) {
+	repo := initEnsureTestRepo(t, t.TempDir())
+	target := filepath.Join(t.TempDir(), "wt-verbose")
+
+	oldStderr := os.Stderr
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = writer
+	prevVerbose := invocationVerbose
+	prevLogger := worktree.GitVerboseLogger
+	setInvocationVerbose(true)
+	worktree.GitVerboseLogger = logGitCommand
+	t.Cleanup(func() {
+		setInvocationVerbose(prevVerbose)
+		worktree.GitVerboseLogger = prevLogger
+		os.Stderr = oldStderr
+		_ = reader.Close()
+	})
+
+	ensureErr := ensureWorktree(repo, target, "feature/verbose", worktree.EnsureCreate)
+	_ = writer.Close()
+	os.Stderr = oldStderr
+	output, readErr := io.ReadAll(reader)
+	if ensureErr != nil {
+		t.Fatalf("ensureWorktree: %v", ensureErr)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	text := string(output)
+	if got := strings.Count(text, "$ git "); got != 1 {
+		t.Fatalf("verbose command log lines = %d, want 1; stderr=%q", got, text)
+	}
+	if !strings.Contains(text, "worktree add") {
+		t.Fatalf("verbose stderr missing worktree add: %q", text)
 	}
 }
 

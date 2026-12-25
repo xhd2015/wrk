@@ -28,9 +28,6 @@ func ensureWorktree(repo, wtPath, branch string, mode worktree.EnsureMode) error
 		Branch: branch,
 		Mode:   mode,
 		Output: output,
-		OnGitCommand: func(args []string) {
-			logGitCommand(append([]string{"-C", repo}, args...))
-		},
 	})
 	if err == nil {
 		return nil
