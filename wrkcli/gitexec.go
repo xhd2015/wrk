@@ -133,7 +133,7 @@ func isMajorGitCommand(args []string) bool {
 }
 
 // gitCommand returns *exec.Cmd for callers that need custom Stdout/Stderr
-// streaming or .Run() control (e.g. runGitWorktreeAdd). Prefer gitRun /
+// streaming or .Run() control. Prefer gitRun /
 // gitCombinedOutputHelpers that use xgo/support/cmd for non-interactive capture.
 // os/exec is kept here intentionally for that streaming control surface.
 func gitCommand(args ...string) *exec.Cmd {
@@ -225,23 +225,4 @@ func gitCombinedRunDir(repoPath string, extraEnv []string, args ...string) ([]by
 	}
 	err := builder.Run("git", args...)
 	return buf.Bytes(), err
-}
-
-// runGitWorktreeAdd runs git worktree add. When verbose, streams stdout+stderr to
-// os.Stderr so git's own progress lines appear alongside the pre-command log.
-// Streaming requires *exec.Cmd; non-verbose path uses CombinedOutput on the cmd.
-func runGitWorktreeAdd(cmd *exec.Cmd) error {
-	if invocationVerbose {
-		// Interactive/streaming: keep os/exec Stdout/Stderr wiring.
-		cmd.Stdout = os.Stderr
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("git worktree add: %w", err)
-		}
-		return nil
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git worktree add: %w\n%s", err, out)
-	}
-	return nil
 }

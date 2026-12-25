@@ -2,7 +2,6 @@ package wrkcli
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -24,17 +23,22 @@ type CreateWorktreeResult struct {
 // taskSlug is an already-slugified task segment; empty means no task in names.
 // Callers that accept free-text tasks should use NormalizeTaskSlug first.
 func CreateDefaultWorktree(projectPath, wrkHome, taskSlug string) (*CreateWorktreeResult, error) {
-	checkoutRoot, planned, err := planDefaultWorktree(projectPath, wrkHome, taskSlug)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 0; attempt < 100; attempt++ {
+		checkoutRoot, planned, err := planDefaultWorktree(projectPath, wrkHome, taskSlug)
+		if err != nil {
+			return nil, err
+		}
+		err = ensureWorktree(checkoutRoot, planned.Path, planned.Branch, worktree.EnsureCreate)
+		if err == nil {
+			return planned, nil
+		}
+		if !isRetryableAutoPathConflict(err) {
+			return nil, err
+		}
+		lastErr = err
 	}
-	if err := os.MkdirAll(filepath.Dir(planned.Path), 0o755); err != nil {
-		return nil, fmt.Errorf("create worktrees dir: %w", err)
-	}
-	if err := createWorktree(checkoutRoot, planned.Path, planned.Branch); err != nil {
-		return nil, err
-	}
-	return planned, nil
+	return nil, fmt.Errorf("could not create worktree after retrying conflicts: %w", lastErr)
 }
 
 // PreviewDefaultWorktree returns the path and branch CreateDefaultWorktree

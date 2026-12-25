@@ -2984,8 +2984,8 @@ func preflightCascadeDirty(cascadeTargets []string, ownPath string) error {
 // worktree during the --done cascade.
 //
 // External dep worktrees are worktrees of the DEP repo (registered under
-// <depMain>/.git/worktrees/, per createExternalWorktree's git -C depMain worktree
-// add), so MergeBack resolves the owning main repo from the worktree's .git
+// <depMain>/.git/worktrees/, because the shared bring Ensure creates them in
+// the dep repo), so MergeBack resolves the owning main repo from the worktree's .git
 // gitdir (the dep main) and merges the dep branch back into the dep repo — the
 // branch shares the dep's history, so the merge-base check resolves. This
 // ensures dep work committed on the external worktree is merged back into the
@@ -3671,7 +3671,7 @@ func warnReuseExternal(basename string, paths []string) {
 // planExternalWorktreePath is the read-only planner for an external dep
 // worktree: it resolves the dep's main repo, basename, path token, and date,
 // then picks an auto path and branch independently. It performs NO writes: no
-// MkdirAll(external/), no ensureGitignoreExternal, no createExternalWorktree.
+// MkdirAll(external/) and no ensureGitignoreExternal.
 // It may call read-only git helpers (ShowToplevel, ResolveMainRepo, ReadBranch,
 // resolveNamingInputs) which only run git rev-parse / git symbolic-ref.
 //
@@ -3730,30 +3730,6 @@ func createExternalWorktreeForRepo(consumerTop, depPath string) (externalPath st
 		return "", err
 	}
 	return plan.ExternalPath, nil
-}
-
-// createExternalWorktree spawns the external dep worktree as a worktree of the
-// DEP repo (not the consumer). The dep already holds its own objects, so no
-// remote/fetch into the consumer is needed; the worktree and its branch are
-// registered under <depMain>/.git/worktrees/ — where they semantically belong.
-// This also lets `wrk --done` cascade merge dep changes back into the dep repo:
-// the dep branch shares the dep's history, so merge-base resolves (the previous
-// consumer-owned design failed with "failed to find merge base" because the dep
-// branch and the consumer's main had no common ancestor).
-func createExternalWorktree(depMain, depPath, externalPath, branch string) error {
-	depBranch, err := worktree.ReadBranch(depPath)
-	if err != nil {
-		return err
-	}
-	if depBranch == "HEAD" {
-		return fmt.Errorf("dep repository is on a detached HEAD")
-	}
-
-	// Always create a new branch from the dep's current tip. Callers must have
-	// already walked to a free branch name (pickExternalAutoBranch).
-	// Use runGitWorktreeAdd so -v streams Preparing worktree / HEAD is now at.
-	cmd := gitCommand("-C", depMain, "worktree", "add", "-b", branch, externalPath, depBranch)
-	return runGitWorktreeAdd(cmd)
 }
 
 func ensureGitignoreExternal(top string) error {
@@ -4130,7 +4106,10 @@ func runCreateTargetDir(origWd, targetDir, checkoutRoot, mainRepo, basename, bra
 			if candidateBlocked(mainRepo, wtPath, branch) {
 				continue
 			}
-			if err := createWorktree(checkoutRoot, wtPath, branch); err != nil {
+			if err := ensureWorktree(checkoutRoot, wtPath, branch, worktree.EnsureCreate); err != nil {
+				if isRetryableAutoPathConflict(err) {
+					continue
+				}
 				return err
 			}
 			absPath, err := filepath.Abs(wtPath)
@@ -4188,7 +4167,10 @@ func runCreateTargetDir(origWd, targetDir, checkoutRoot, mainRepo, basename, bra
 		if branchExists(mainRepo, branch) {
 			continue
 		}
-		if err := createWorktree(checkoutRoot, wtPath, branch); err != nil {
+		if err := ensureWorktree(checkoutRoot, wtPath, branch, worktree.EnsureCreate); err != nil {
+			if isRetryableBranchConflict(err) {
+				continue
+			}
 			return err
 		}
 		absPath, err := filepath.Abs(wtPath)
@@ -4311,13 +4293,6 @@ func candidateBlocked(mainRepo, wtPath, branch string) bool {
 func branchExists(repo, branch string) bool {
 	cmd := gitCommand("-C", repo, "rev-parse", "--verify", "refs/heads/"+branch)
 	return cmd.Run() == nil
-}
-
-// createWorktree always creates a new branch via `git worktree add -b`.
-// Callers must ensure the branch name is free (candidateBlocked / fixed-path walk).
-func createWorktree(sourceDir, wtPath, branch string) error {
-	cmd := gitCommand("-C", sourceDir, "worktree", "add", "-b", branch, wtPath)
-	return runGitWorktreeAdd(cmd)
 }
 
 // hasArg returns true if args contains the given flag.
